@@ -188,6 +188,24 @@ public enum MCPServer {
             if let bundle = try optionalString(arguments, key: "bundle_id") { args += ["--bundle", bundle] }
             if let device = try optionalString(arguments, key: "device") { args += ["--device", device] }
             return ("logs", args, nil)
+        case "log_stream":
+            let action = try optionalString(arguments, key: "action") ?? "read"
+            guard ["start", "stop", "status", "read"].contains(action) else { throw usageError("action must be one of: start, stop, status, read") }
+            var args = [action]
+            if let device = try optionalString(arguments, key: "device") { args += ["--device", device] }
+            if action == "start" {
+                if let bundle = try optionalString(arguments, key: "bundle_id") { args += ["--bundle", bundle] }
+                if let predicate = try optionalString(arguments, key: "predicate") { args += ["--predicate", predicate] }
+                if let level = try optionalString(arguments, key: "level") { args += ["--level", level] }
+                if let launch = arguments["launch"] as? Bool, launch { args.append("--launch") }
+            } else if action == "read" {
+                if let after = arguments["after"] { args += ["--after", try integerString(after, key: "after", battery: false)] }
+                if let max = arguments["max"] { args += ["--max", try integerString(max, key: "max", battery: false)] }
+                if let grep = try optionalString(arguments, key: "grep") { args += ["--grep", grep] }
+                if let level = try optionalString(arguments, key: "level") { args += ["--level", level] }
+                if let wait = arguments["wait"] { args += ["--wait", try scalarString(wait, key: "wait")] }
+            }
+            return ("logs", args, nil)
         case "list_runtimes":
             return ("runtimes", [], nil)
         case "install_certificate":
@@ -668,6 +686,7 @@ public enum MCPServer {
             tool("write_default", "Write an app UserDefaults value. Restart the app for the changed default to take effect.", properties: ["bundle_id": ["type": "string"], "key": ["type": "string"], "value": ["type": ["string", "number", "boolean", "array", "object"], "description": "String, number, boolean, array, or dictionary"], "type": ["type": "string", "enum": ["string", "bool", "int", "float", "array", "dict"]], "device": device], required: ["bundle_id", "key", "value"]),
             tool("delete_default", "Delete an app UserDefaults value. Restart the app for the change to take effect.", properties: ["bundle_id": ["type": "string"], "key": ["type": "string"], "device": device], required: ["bundle_id", "key"]),
             tool("get_logs", "Read the last bounded simulator log window, keeping at most the last 500 lines.", properties: ["last": ["type": "string", "description": "30s, 5m, or 1h; defaults to 1m"], "predicate": ["type": "string"], "bundle_id": ["type": "string", "description": "Convenience subsystem predicate when predicate is omitted"], "device": device], required: []),
+            tool("log_stream", "Stream live simulator logs: start a daemon, check status, stop it, or read normalized entries after a sequence cursor.", properties: ["action": ["type": "string", "enum": ["start", "stop", "status", "read"], "description": "Action; defaults to read"], "device": device, "bundle_id": ["type": "string"], "predicate": ["type": "string"], "level": ["type": "string"], "launch": ["type": "boolean"], "after": ["type": "integer"], "max": ["type": "integer"], "grep": ["type": "string"], "wait": ["type": "number"]], required: []),
             tool("proxy_status", "Read the system HTTP and HTTPS proxy inherited by simulators, including hosts, ports, and bypass entries; this command never changes settings.", properties: [:], required: []),
             tool("network_conditions", "Inspect or set simulated network conditions (throttle preset/custom, or offline mode) in CosmoKit's proxy. Requires CosmoKit running with proxy enabled.", properties: [
                 "action": ["type": "string", "enum": ["status", "throttle", "offline"], "description": "Action: status, throttle, or offline"],

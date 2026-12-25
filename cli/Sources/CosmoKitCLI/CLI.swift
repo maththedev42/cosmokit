@@ -92,6 +92,9 @@ public enum CLI {
           defaults-write <bundle> <key> <value> Write an app UserDefaults value
           defaults-delete <bundle> <key> Delete an app UserDefaults value
           logs [--last <duration>]       Read a bounded simulator log window
+          logs stream [options]         Stream live simulator logs as they happen
+          logs start|stop|status [device] Start, stop, or inspect the background log daemon
+          logs read [options]           Read normalized log entries by sequence cursor
           keychain <path> [name|udid] Add-root-cert trusts a CA for HTTPS debugging
           keychain-reset [name|udid]  Reset the simulator keychain
           proxy-status                Read the system proxy inherited by simulators
@@ -117,6 +120,12 @@ public enum CLI {
           --last <duration>           Log window: 30s, 5m, or 1h (default: 1m)
           --predicate <text>          Predicate for logs
           --bundle <bundle-id>        Logs convenience subsystem predicate
+          --level <level>             Log stream level or minimum read level
+          --launch                    Relaunch --bundle with console-pty to capture stdout
+          --after <seq>               Read entries after this sequence number
+          --max <n>                   Maximum entries to return (default: 200, cap: 500)
+          --grep <text>               Return only entries whose message contains text
+          --wait <seconds>            Wait for new log entries (cap: 25)
           --set <text>                Set pasteboard contents
           statusbar flags             time, dataNetwork, wifiMode, wifiBars,
                                       cellularMode, cellularBars, operatorName,
@@ -189,6 +198,10 @@ public enum CLI {
             }
             if command == "chat" {
                 try performChat(Array(flags.rest.dropFirst()), json: flags.json)
+                return
+            }
+            if command == "logs", flags.rest.dropFirst().first == "stream" {
+                try performLogStream(Array(flags.rest.dropFirst(2)), json: flags.json)
                 return
             }
             let outcome = try perform(
@@ -468,6 +481,9 @@ public enum CLI {
             return CommandOutcome(human: "Deleted default \(parsed.key) for \(parsed.bundleID) on \(device.name); restart the app for the change to take effect", json: DefaultsDeletePayload(udid: device.udid, name: device.name, bundleID: parsed.bundleID, key: parsed.key))
 
         case "logs":
+            if let action = args.first, ["start", "stop", "status", "read"].contains(action) {
+                return try performLogStreamAction(action, args: Array(args.dropFirst()))
+            }
             let parsed = try parseLogsArgs(args)
             let device = try resolveDevice(parsed.device)
             var simctlArgs = ["spawn", device.udid, "log", "show", "--last", parsed.window, "--style", "compact"]
@@ -794,8 +810,9 @@ public enum CLI {
     }
 
     public static var startStreamForTesting: ((Device, Int, Double, Double, String) throws -> StreamStatusPayload)? = nil
+    public static var startLogStreamForTesting: ((Device, LogStreamOptions) throws -> LogStreamStatusPayload)? = nil
 
-    private static func spawnDaemon(device: Device, args: [String]) throws -> CommandOutcome {
+    private static func spawnDaemonProcess(childArgs: [String], logPath: String) throws -> pid_t {
         let executablePath: String = {
             if let path = Bundle.main.executablePath, FileManager.default.isExecutableFile(atPath: path) {
                 return path
@@ -805,11 +822,6 @@ public enum CLI {
             }
             return "/usr/local/bin/cosmokit"
         }()
-
-        let logDir = URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent("Library/Application Support/cosmokit")
-        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
-        let logPath = logDir.appendingPathComponent("stream-\(device.udid).log").path
 
         var fileActions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fileActions)
@@ -828,8 +840,6 @@ public enum CLI {
         // setsid to detach from controlling terminal
         posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
 
-        // Child command: cosmokit agent stream <args minus --daemon> --foreground
-        let childArgs = ["cosmokit", "agent", "stream"] + args.filter { $0 != "--daemon" } + ["--foreground"]
         var cArgs = childArgs.map { strdup($0) }
         cArgs.append(nil)
         defer { for ptr in cArgs where ptr != nil { free(ptr) } }
@@ -839,6 +849,18 @@ public enum CLI {
         guard spawnErr == 0 else {
             throw CLIError(commandError: CommandError(code: .driverUnavailable, message: "Failed to spawn daemon process (posix_spawn returned \(spawnErr))"))
         }
+        return pid
+    }
+
+    private static func spawnDaemon(device: Device, args: [String]) throws -> CommandOutcome {
+        let logDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/cosmokit")
+        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let logPath = logDir.appendingPathComponent("stream-\(device.udid).log").path
+
+        // Child command: cosmokit agent stream <args minus --daemon> --foreground
+        let childArgs = ["cosmokit", "agent", "stream"] + args.filter { $0 != "--daemon" } + ["--foreground"]
+        let pid = try spawnDaemonProcess(childArgs: childArgs, logPath: logPath)
 
         // Parent waits up to 5s for pid file to appear
         let deadline = Date().addingTimeInterval(5.0)
@@ -853,6 +875,185 @@ public enum CLI {
         }
 
         return CommandOutcome(human: url, json: status)
+    }
+
+    public static func parseLogStreamOptions(_ args: [String], action: String) throws -> LogStreamOptions {
+        var options = LogStreamOptions()
+        if action == "read" { options.level = LogStream.readLevels[0] }
+        let allowsStream = action == "stream" || action == "start"
+        let allowsRead = action == "read"
+        let acceptsPositionalDevice = action == "stop" || action == "status"
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            if arg == "--launch" {
+                guard allowsStream else { throw usage("unknown flag \(arg) for logs \(action)") }
+                options.launch = true
+                index += 1
+                continue
+            }
+            if arg == "--foreground" {
+                guard action == "start" else { throw usage("unknown flag \(arg) for logs \(action)") }
+                options.foreground = true
+                index += 1
+                continue
+            }
+            guard arg.hasPrefix("--") else {
+                if acceptsPositionalDevice, options.device == nil {
+                    options.device = arg
+                    index += 1
+                    continue
+                }
+                throw usage("unexpected argument \(arg)")
+            }
+            guard index + 1 < args.count else { throw usage("\(arg) requires a value") }
+            let value = args[index + 1]
+            switch arg {
+            case "--device":
+                options.device = value
+            case "--bundle" where allowsStream:
+                options.bundle = value
+            case "--predicate" where allowsStream:
+                options.predicate = value
+            case "--level" where allowsStream || allowsRead:
+                let allowed = allowsRead ? LogStream.readLevels : LogStream.streamLevels
+                guard allowed.contains(value) else { throw usage("level must be one of: \(allowed.joined(separator: ", "))") }
+                options.level = value
+            case "--after" where allowsRead:
+                guard let after = Int(value), after >= 0 else { throw usage("--after requires a non-negative integer") }
+                options.after = after
+            case "--max" where allowsRead:
+                guard let max = Int(value), max > 0 else { throw usage("--max requires a positive integer") }
+                options.max = min(max, 500)
+            case "--grep" where allowsRead:
+                options.grep = value
+            case "--wait" where allowsRead:
+                guard let wait = Double(value), wait >= 0 else { throw usage("--wait requires a non-negative number") }
+                options.wait = min(wait, 25)
+            default:
+                throw usage("unknown flag \(arg) for logs \(action)")
+            }
+            index += 2
+        }
+        if options.launch && (options.bundle ?? "").isEmpty {
+            throw usage("--launch requires --bundle")
+        }
+        return options
+    }
+
+    private static func prepareLogStream(device: Device, options: LogStreamOptions) throws -> (predicate: String?, executable: String?) {
+        var executable: String?
+        if let bundle = options.bundle, options.predicate == nil {
+            let apps = try parseInstalledApps(try runSimctl(["listapps", device.udid]))
+            executable = apps.first(where: { $0.bundleID == bundle })?.executable
+        }
+        let predicate = LogStream.predicate(bundle: options.bundle, executable: executable, explicit: options.predicate)
+        return (predicate, executable)
+    }
+
+    private static func logStreamHuman(status: LogStreamStatusPayload, device: Device) -> String {
+        guard status.running else { return "Log stream stopped" }
+        return "Log stream running on \(device.name) (pid \(status.pid ?? 0)) -> \(status.path ?? "")"
+    }
+
+    private static func performLogStream(_ args: [String], json: Bool) throws {
+        let options = try parseLogStreamOptions(args, action: "stream")
+        let device = try resolveDevice(options.device)
+        let prepared = try prepareLogStream(device: device, options: options)
+        let store = LogStore(directory: LogStore.defaultDirectory, udid: device.udid)
+        let runner = LogStreamRunner(
+            device: device,
+            predicate: prepared.predicate,
+            bundle: options.bundle,
+            executable: prepared.executable,
+            level: options.level,
+            launch: options.launch,
+            store: store
+        ) { entry in
+            if json {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                if let data = try? encoder.encode(entry) {
+                    print(String(decoding: data, as: UTF8.self))
+                    fflush(stdout)
+                }
+            } else {
+                print(LogStream.humanLine(entry))
+                fflush(stdout)
+            }
+        }
+        try runner.start()
+        RunLoop.current.run()
+    }
+
+    private static func performLogStreamAction(_ action: String, args: [String]) throws -> CommandOutcome {
+        let options = try parseLogStreamOptions(args, action: action)
+        let device = try resolveDevice(options.device)
+        let store = LogStore(directory: LogStore.defaultDirectory, udid: device.udid)
+        switch action {
+        case "status":
+            let status = LogStream.status(udid: device.udid)
+            return CommandOutcome(human: logStreamHuman(status: status, device: device), json: status)
+        case "stop":
+            let wasRunning = LogStream.status(udid: device.udid).running
+            let status = LogStream.stop(udid: device.udid)
+            let human = wasRunning ? "Stopped log stream on \(device.name)" : "No log stream running for \(device.name)"
+            return CommandOutcome(human: human, json: status)
+        case "read":
+            let wait = min(max(options.wait, 0), 25)
+            let deadline = Date().addingTimeInterval(wait)
+            var payload = store.read(after: options.after, max: options.max, grep: options.grep, minLevel: options.level)
+            while payload.entries.isEmpty && wait > 0 && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.25)
+                payload = store.read(after: options.after, max: options.max, grep: options.grep, minLevel: options.level)
+            }
+            let human = payload.entries.map(LogStream.humanLine).joined(separator: "\n")
+            return CommandOutcome(human: human, json: payload)
+        case "start":
+            let prepared = try prepareLogStream(device: device, options: options)
+            var effective = options
+            effective.predicate = prepared.predicate
+            if let seam = startLogStreamForTesting {
+                let status = try seam(device, effective)
+                return CommandOutcome(human: logStreamHuman(status: status, device: device), json: status)
+            }
+            let current = LogStream.status(udid: device.udid)
+            if current.running {
+                return CommandOutcome(human: logStreamHuman(status: current, device: device), json: current)
+            }
+            if options.foreground {
+                let runner = LogStreamRunner(
+                    device: device,
+                    predicate: prepared.predicate,
+                    bundle: options.bundle,
+                    executable: prepared.executable,
+                    level: options.level,
+                    launch: options.launch,
+                    store: store
+                )
+                try runner.start()
+                RunLoop.current.run()
+                return CommandOutcome(human: logStreamHuman(status: LogStream.status(udid: device.udid), device: device), json: LogStream.status(udid: device.udid))
+            }
+            try? FileManager.default.createDirectory(at: LogStore.defaultDirectory, withIntermediateDirectories: true)
+            var childArgs = ["cosmokit", "logs", "start", "--foreground", "--device", device.udid, "--level", options.level]
+            if let bundle = options.bundle { childArgs += ["--bundle", bundle] }
+            if let predicate = prepared.predicate { childArgs += ["--predicate", predicate] }
+            if options.launch { childArgs.append("--launch") }
+            let pid = try spawnDaemonProcess(childArgs: childArgs, logPath: store.daemonLogURL.path)
+            let deadline = Date().addingTimeInterval(5.0)
+            var status = LogStream.status(udid: device.udid)
+            while !status.running && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.1)
+                status = LogStream.status(udid: device.udid)
+            }
+            guard status.running else {
+                throw CLIError(commandError: CommandError(code: .driverUnavailable, message: "Log stream daemon spawned (pid \(pid)), but failed to start within 5s. Check log at: \(store.daemonLogURL.path)"))
+            }
+            return CommandOutcome(human: logStreamHuman(status: status, device: device), json: status)
+        default:
+            throw usage("usage: cosmokit logs stream|start|stop|status|read [options]")
+        }
     }
 
     private static func performAgentStream(_ args: [String]) throws -> CommandOutcome {
@@ -1084,7 +1285,8 @@ public enum CLI {
             let name = (entry["CFBundleDisplayName"] as? String) ?? (entry["CFBundleName"] as? String) ?? bundleID
             let path = (entry["Bundle"] as? String) ?? (entry["Path"] as? String) ?? ""
             let type = (entry["ApplicationType"] as? String) ?? ""
-            return InstalledApp(bundleID: bundleID, name: name, path: path, type: type)
+            let executable = entry["CFBundleExecutable"] as? String
+            return InstalledApp(bundleID: bundleID, name: name, path: path, type: type, executable: executable)
         }.sorted { $0.bundleID < $1.bundleID }
     }
 
@@ -1753,6 +1955,9 @@ public enum CLI {
           defaults-write <bundle> <key> <value> Write an app UserDefaults value
           defaults-delete <bundle> <key> Delete an app UserDefaults value
           logs [--last <duration>]    Read a bounded simulator log window
+          logs stream [options]       Stream live simulator logs as they happen
+          logs start|stop|status [device] Start, stop, or inspect the background log daemon
+          logs read [options]         Read normalized log entries by sequence cursor
           keychain <path> [name|udid] Add-root-cert trusts a CA for HTTPS debugging
           keychain-reset [name|udid]  Reset the simulator keychain
           proxy-status                Read the system proxy inherited by simulators
@@ -1770,6 +1975,12 @@ public enum CLI {
           --last <duration>           Log window: 30s, 5m, or 1h (default: 1m)
           --predicate <text>          Predicate for logs
           --bundle <bundle-id>        Logs convenience subsystem predicate
+          --level <level>             Log stream level or minimum read level
+          --launch                    Relaunch --bundle with console-pty to capture stdout
+          --after <seq>               Read entries after this sequence number
+          --max <n>                   Maximum entries to return (default: 200, cap: 500)
+          --grep <text>               Return only entries whose message contains text
+          --wait <seconds>            Wait for new log entries (cap: 25)
           --set <text>                Set pasteboard contents
           statusbar flags             time, dataNetwork, wifiMode, wifiBars,
                                       cellularMode, cellularBars, operatorName,
@@ -1856,12 +2067,14 @@ public struct InstalledApp: Codable {
     public let name: String
     public let path: String
     public let type: String
+    public let executable: String?
 
-    public init(bundleID: String, name: String, path: String, type: String) {
+    public init(bundleID: String, name: String, path: String, type: String, executable: String? = nil) {
         self.bundleID = bundleID
         self.name = name
         self.path = path
         self.type = type
+        self.executable = executable
     }
 }
 
@@ -1988,6 +2201,20 @@ public struct DefaultsDeletePayload: Codable {
 public struct LogsPayload: Codable {
     public let udid: String; public let name: String; public let lines: [String]; public let totalLines: Int; public let truncated: Bool; public let predicate: String?; public let window: String
     public init(udid: String, name: String, lines: [String], totalLines: Int, truncated: Bool, predicate: String?, window: String) { self.udid = udid; self.name = name; self.lines = lines; self.totalLines = totalLines; self.truncated = truncated; self.predicate = predicate; self.window = window }
+}
+
+public struct LogStreamStatusPayload: Codable {
+    public let running: Bool; public let pid: Int?; public let path: String?; public let udid: String?; public let predicate: String?; public let bundle: String?
+    public init(running: Bool, pid: Int?, path: String?, udid: String?, predicate: String?, bundle: String?) {
+        self.running = running; self.pid = pid; self.path = path; self.udid = udid; self.predicate = predicate; self.bundle = bundle
+    }
+}
+
+public struct LogReadPayload: Codable {
+    public let entries: [LogEntry]; public let nextSeq: Int; public let dropped: Int; public let running: Bool; public let path: String
+    public init(entries: [LogEntry], nextSeq: Int, dropped: Int, running: Bool, path: String) {
+        self.entries = entries; self.nextSeq = nextSeq; self.dropped = dropped; self.running = running; self.path = path
+    }
 }
 
 public struct Runtime: Codable {

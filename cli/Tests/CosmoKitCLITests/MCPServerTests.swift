@@ -11,7 +11,7 @@ final class MCPServerTests: XCTestCase {
         "set_biometric_enrollment", "match_biometric", "install_certificate", "reset_keychain"
         ,"send_push", "list_location_scenarios", "run_location_scenario", "clear_location",
         "add_media", "get_pasteboard", "set_pasteboard", "read_defaults", "write_default",
-        "delete_default", "get_logs", "list_runtimes", "proxy_status", "network_conditions",
+        "delete_default", "get_logs", "log_stream", "list_runtimes", "proxy_status", "network_conditions",
         "agent_start", "agent_stop", "agent_status", "ui_tree", "ui_tap", "ui_press", "ui_swipe", "ui_type", "ui_button", "ui_alert", "ui_screenshot", "ui_find", "ui_wait", "ui_do", "agent_stream", "feedback", "doctor", "chat_read", "chat_reply", "chat_status"
     ]
     private let orderedToolNames = [
@@ -22,7 +22,7 @@ final class MCPServerTests: XCTestCase {
         "set_appearance", "set_status_bar", "clear_status_bar", "set_permission", "set_biometric_enrollment", "match_biometric", "install_certificate", "reset_keychain",
         "open_url", "send_push", "add_media", "get_pasteboard", "set_pasteboard",
         "set_location", "list_location_scenarios", "run_location_scenario", "clear_location",
-        "read_defaults", "write_default", "delete_default", "get_logs", "proxy_status",
+        "read_defaults", "write_default", "delete_default", "get_logs", "log_stream", "proxy_status",
         "network_conditions",
         "agent_start", "agent_stop", "agent_status", "ui_tree", "ui_tap", "ui_press", "ui_swipe", "ui_type", "ui_button", "ui_alert", "ui_screenshot", "ui_find", "ui_wait", "ui_do", "agent_stream", "feedback", "doctor"
     ]
@@ -467,7 +467,7 @@ final class MCPServerTests: XCTestCase {
         let response = try object(for: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         let result = response["result"] as! [String: Any]
         let tools = result["tools"] as! [[String: Any]]
-        XCTAssertEqual(tools.count, 56)
+        XCTAssertEqual(tools.count, 57)
         XCTAssertEqual(tools.compactMap { $0["name"] as? String }, orderedToolNames + ["chat_read", "chat_reply", "chat_status"])
         XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }), toolNames)
         for tool in tools {
@@ -496,13 +496,13 @@ final class MCPServerTests: XCTestCase {
     }
 
     func testToolsListStaysWithinItsContextBudget() throws {
-        // The current response measured 19,796 bytes; 20,096 is the headroom budget cap.
+        // The current response measured 20,445 bytes with log_stream; the cap leaves modest headroom for new tools.
         let response = try XCTUnwrap(MCPServer.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
         let data = Data(response.utf8)
         let object = try jsonObject(response)
         let tools = (object["result"] as? [String: Any])?["tools"] as? [[String: Any]]
-        XCTAssertEqual(tools?.count, 56)
-        XCTAssertLessThan(data.count, 20_096)
+        XCTAssertEqual(tools?.count, 57)
+        XCTAssertLessThan(data.count, 21_000)
     }
 
     func testChatReadToolDescriptionAndBehavior() throws {
@@ -582,6 +582,29 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(bounded.count, 500)
         XCTAssertEqual(parsed.count, 900)
         XCTAssertEqual(bounded.first, "401")
+    }
+
+    func testLogStreamMapsActionsAndFlags() throws {
+        var calls: [(String, [String])] = []
+        MCPServer.execute = { command, args, _ in
+            calls.append((command, args))
+            return CommandOutcome(human: "ok", json: EmptyPayload())
+        }
+        _ = try object(for: #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"log_stream","arguments":{}}}"#)
+        _ = try object(for: #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"log_stream","arguments":{"action":"start","bundle_id":"com.example.app","device":"UDID","level":"debug","launch":true}}}"#)
+        _ = try object(for: #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"log_stream","arguments":{"action":"status","device":"UDID"}}}"#)
+        _ = try object(for: #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"log_stream","arguments":{"action":"stop","device":"UDID"}}}"#)
+        _ = try object(for: #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"log_stream","arguments":{"action":"read","device":"UDID","after":4,"max":10,"grep":"crash","level":"error","wait":5}}}"#)
+        XCTAssertEqual(calls.map { $0.0 }, ["logs", "logs", "logs", "logs", "logs"])
+        XCTAssertEqual(calls.map { $0.1 }, [
+            ["read"],
+            ["start", "--device", "UDID", "--bundle", "com.example.app", "--level", "debug", "--launch"],
+            ["status", "--device", "UDID"],
+            ["stop", "--device", "UDID"],
+            ["read", "--device", "UDID", "--after", "4", "--max", "10", "--grep", "crash", "--level", "error", "--wait", "5"]
+        ])
+        let invalid = try object(for: #"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"log_stream","arguments":{"action":"bogus"}}}"#)
+        XCTAssertEqual(try toolErrorCode(invalid), "usage")
     }
 
     func testRuntimesDoesNotResolveDevice() throws {
