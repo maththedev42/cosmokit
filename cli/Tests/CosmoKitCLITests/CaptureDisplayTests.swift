@@ -68,6 +68,25 @@ final class CaptureDisplayTests: XCTestCase {
         XCTAssertNil(body["displays"], "single-display captures must keep the old JSON shape")
     }
 
+    func testNoDisplaysDetectedCaptureWithoutFlagKeepsExactArgumentsAndJSON() throws {
+        stubDevice(singleDevice, displays: [])
+        var calls: [[String]] = []
+        CLI.runSimctlForTesting = { args in
+            calls.append(args)
+            return ""
+        }
+        let outcome = try CLI.perform(command: "capture", args: ["U"], output: outputDir.path)
+        XCTAssertEqual(calls.count, 1)
+        let args = try XCTUnwrap(calls.first)
+        XCTAssertEqual(Array(args.prefix(3)), ["io", "U", "screenshot"])
+        XCTAssertEqual(args.count, 4)
+        XCTAssertFalse(args.contains { $0.hasPrefix("--display") })
+        let path = args[3]
+        XCTAssertTrue(path.hasSuffix(".png"))
+        XCTAssertTrue(path.contains("CosmoKit-Screenshot-iPhone-16-"))
+        XCTAssertNil(try payload(outcome)["displays"], "undetected displays must keep the old JSON shape")
+    }
+
     func testSingleDisplayRecordWithoutFlagKeepsExactArgumentsAndJSON() throws {
         stubDevice(singleDevice, displays: [primary])
         var calls: [[String]] = []
