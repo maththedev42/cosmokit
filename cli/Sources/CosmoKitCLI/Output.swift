@@ -224,15 +224,29 @@ public struct ShutdownPayload: Codable {
     }
 }
 
+public struct CaptureDisplayPayload: Codable, Equatable {
+    public let name: String
+    public let screenID: Int
+    public let path: String
+
+    public init(name: String, screenID: Int, path: String) {
+        self.name = name
+        self.screenID = screenID
+        self.path = path
+    }
+}
+
 public struct CapturePayload: Codable {
     public let udid: String
     public let name: String
     public let path: String
+    public let displays: [CaptureDisplayPayload]?
 
-    public init(udid: String, name: String, path: String) {
+    public init(udid: String, name: String, path: String, displays: [CaptureDisplayPayload]? = nil) {
         self.udid = udid
         self.name = name
         self.path = path
+        self.displays = displays
     }
 }
 
@@ -240,11 +254,13 @@ public struct RecordPayload: Codable {
     public let udid: String
     public let name: String
     public let path: String
+    public let display: String?
 
-    public init(udid: String, name: String, path: String) {
+    public init(udid: String, name: String, path: String, display: String? = nil) {
         self.udid = udid
         self.name = name
         self.path = path
+        self.display = display
     }
 }
 

@@ -32,14 +32,16 @@ public struct Device: Decodable {
     public let name: String
     public let state: String
     public let isAvailable: Bool
+    public let deviceTypeIdentifier: String?
 
     public var isBooted: Bool { state == "Booted" }
 
-    public init(udid: String, name: String, state: String, isAvailable: Bool) {
+    public init(udid: String, name: String, state: String, isAvailable: Bool, deviceTypeIdentifier: String? = nil) {
         self.udid = udid
         self.name = name
         self.state = state
         self.isAvailable = isAvailable
+        self.deviceTypeIdentifier = deviceTypeIdentifier
     }
 }
 
