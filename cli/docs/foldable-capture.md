@@ -2,7 +2,7 @@
 
 Findings and probe plan for the foldable iPhone Duo simulator
 (`com.apple.CoreSimulator.SimDeviceType.iPhone-Duo`, model `iPhone19,4`,
-minimum runtime 27.1.0). CosmoKit controls iOS Simulator capture through
+`profile.plist` `minRuntimeVersion` 27.1). CosmoKit controls iOS Simulator capture through
 `xcrun simctl io <udid> screenshot|recordVideo <path>`; the Duo declares two
 integrated displays, so capture must pass `--display` once the default is
 ambiguous. `simctl io` help states that if a single default display cannot be
