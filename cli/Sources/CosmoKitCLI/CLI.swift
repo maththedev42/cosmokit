@@ -70,8 +70,8 @@ public enum CLI {
           terminate <bundle> [name|udid] Terminate an app
           container <bundle> [kind] [name|udid] Get an app container path
           CAPTURE
-          capture [name|udid] [--display <id|name|all>] Screenshot to a file
-          record [name|udid] [--display <id|name>] Record video until you press Ctrl-C
+          capture [name|udid] [--display <internal|external|id|name|all>] Screenshot to a file
+          record [name|udid] [--display <internal|external|id|name>] Record video until you press Ctrl-C
           STATE
           appearance [light|dark] [name|udid] Set or read appearance
           statusbar [flags] [name|udid] Set status bar overrides
@@ -113,7 +113,7 @@ public enum CLI {
           --output <path>             Where to write a capture (default: ./)
           --json                      Emit machine-readable JSON on stdout
           --duration <seconds>        Recording duration (for record)
-          --display <target>          Screen id, device name or all (capture); record takes one display
+          --display <internal|external> Display target, screen id, device name or all (capture); record takes one display
           --payload <json>            Push payload (takes precedence over file/stdin)
           --payload-file <path>       Read a push payload from a file
           --type <type>               Defaults type: string, bool, int, float, array, dict
@@ -276,9 +276,9 @@ public enum CLI {
             return CommandOutcome(human: "Shut down \(device.name)", json: ShutdownPayload(udid: device.udid, name: device.name))
 
         case "capture":
-            let displayExtraction = extractOption("--display", from: args)
-            let requestedDisplay = display ?? displayExtraction.value
-            let device = try resolveDevice(displayExtraction.rest.first)
+            let parsed = try parseCaptureArgs(args, allowDuration: false)
+            let requestedDisplay = try normalizedDisplayValue(display ?? parsed.display)
+            let device = try resolveDevice(parsed.device)
             let displays = integratedDisplaysForTesting(device)
             let targets = try captureTargets(requested: requestedDisplay, displays: displays)
             var paths: [String] = []
@@ -299,19 +299,18 @@ public enum CLI {
             let displaysPayload: [CaptureDisplayPayload]? = targets.contains(where: { $0.display != nil }) ? displayPayloads : nil
             return CommandOutcome(
                 human: paths.joined(separator: "\n"),
-                json: CapturePayload(udid: device.udid, name: device.name, path: firstPath, displays: displaysPayload)
+                json: CapturePayload(udid: device.udid, name: device.name, path: firstPath, displays: displaysPayload, display: requestedDisplay)
             )
 
         case "record":
-            let displayExtraction = extractOption("--display", from: args)
-            let requestedDisplay = display ?? displayExtraction.value
-            let durationExtraction = extractOption("--duration", from: displayExtraction.rest)
-            let device = try resolveDevice(durationExtraction.rest.first)
+            let parsed = try parseCaptureArgs(args, allowDuration: true)
+            let requestedDisplay = try normalizedDisplayValue(display ?? parsed.display)
+            let device = try resolveDevice(parsed.device)
             let effectiveDuration: Double?
             if let duration {
                 effectiveDuration = duration
             } else {
-                effectiveDuration = try parseDuration(durationExtraction.value)
+                effectiveDuration = try parseDuration(parsed.duration)
             }
             let displays = integratedDisplaysForTesting(device)
             if requestedDisplay == "all" {
@@ -1714,6 +1713,55 @@ public enum CLI {
         let displayName: String?
     }
 
+    public static func parseCaptureArgs(_ args: [String], allowDuration: Bool) throws -> (device: String?, display: String?, duration: String?) {
+        var rest: [String] = []
+        var display: String?
+        var duration: String?
+        var index = 0
+        while index < args.count {
+            let token = args[index]
+            if token == "--display" {
+                guard index + 1 < args.count else {
+                    throw usage("usage: --display requires a value: internal or external")
+                }
+                display = try validatedDisplayValue(args[index + 1])
+                index += 2
+            } else if token.hasPrefix("--display=") {
+                display = try validatedDisplayValue(String(token.dropFirst("--display=".count)))
+                index += 1
+            } else if allowDuration && token == "--duration" {
+                guard index + 1 < args.count else {
+                    throw usage("usage: --duration requires a value")
+                }
+                duration = args[index + 1]
+                index += 2
+            } else if allowDuration && token.hasPrefix("--duration=") {
+                duration = String(token.dropFirst("--duration=".count))
+                index += 1
+            } else {
+                rest.append(token)
+                index += 1
+            }
+        }
+        return (rest.first, display, duration)
+    }
+
+    private static func normalizedDisplayValue(_ value: String?) throws -> String? {
+        guard let value else { return nil }
+        return try validatedDisplayValue(value)
+    }
+
+    private static func validatedDisplayValue(_ value: String) throws -> String {
+        guard !value.isEmpty else {
+            throw usage("usage: --display requires a value: internal or external")
+        }
+        let lower = value.lowercased()
+        if lower == "internal" || lower == "external" {
+            return lower
+        }
+        return value
+    }
+
     private static func extractOption(_ name: String, from args: [String]) -> (value: String?, rest: [String]) {
         var value: String?
         var rest: [String] = []
@@ -1752,12 +1800,15 @@ public enum CLI {
 
     private static func unknownDisplayError(_ requested: String, displays: [SimDisplay]) -> CLIError {
         let valid = displays.map { "\($0.screenID) (\($0.deviceName))" }.joined(separator: ", ")
-        let list = valid.isEmpty ? "none, all" : "\(valid), all"
+        let list = valid.isEmpty ? "none, all, internal, external" : "\(valid), all, internal, external"
         return usage("unknown display \"\(requested)\"; valid displays: \(list)")
     }
 
     private static func captureTargets(requested: String?, displays: [SimDisplay]) throws -> [CaptureTarget] {
         if let requested {
+            if requested == "internal" || requested == "external" {
+                return [CaptureTarget(display: nil, flag: "--display=\(requested)", suffix: nil)]
+            }
             guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays) }
             if requested == "all" {
                 return displays.map {
@@ -1779,6 +1830,9 @@ public enum CLI {
 
     private static func recordTarget(requested: String?, displays: [SimDisplay]) throws -> RecordTarget {
         if let requested {
+            if requested == "internal" || requested == "external" {
+                return RecordTarget(flag: "--display=\(requested)", displayName: requested)
+            }
             guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays) }
             guard let match = displayMatch(requested, in: displays) else {
                 throw unknownDisplayError(requested, displays: displays)
@@ -1853,8 +1907,8 @@ public enum CLI {
           terminate <bundle> [name|udid] Terminate an app
           container <bundle> [kind] [name|udid] Get an app container path
           CAPTURE
-          capture [name|udid] [--display <id|name|all>] Screenshot to a file
-          record [name|udid] [--display <id|name>] Record video until you press Ctrl-C
+          capture [name|udid] [--display <internal|external|id|name|all>] Screenshot to a file
+          record [name|udid] [--display <internal|external|id|name>] Record video until you press Ctrl-C
           STATE
           appearance [light|dark] [name|udid] Set or read appearance
           statusbar [flags] [name|udid] Set status bar overrides
@@ -1888,7 +1942,7 @@ public enum CLI {
           --output <path>             Where to write a capture (default: ./)
           --json                      Emit machine-readable JSON on stdout
           --duration <seconds>        Recording duration (for record)
-          --display <target>          Screen id, device name or all (capture); record takes one display
+          --display <internal|external> Display target, screen id, device name or all (capture); record takes one display
           --payload <json>            Push payload (takes precedence over file/stdin)
           --payload-file <path>       Read a push payload from a file
           --type <type>               Defaults type: string, bool, int, float, array, dict

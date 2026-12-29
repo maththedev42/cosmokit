@@ -241,12 +241,14 @@ public struct CapturePayload: Codable {
     public let name: String
     public let path: String
     public let displays: [CaptureDisplayPayload]?
+    public let display: String?
 
-    public init(udid: String, name: String, path: String, displays: [CaptureDisplayPayload]? = nil) {
+    public init(udid: String, name: String, path: String, displays: [CaptureDisplayPayload]? = nil, display: String? = nil) {
         self.udid = udid
         self.name = name
         self.path = path
         self.displays = displays
+        self.display = display
     }
 }
 

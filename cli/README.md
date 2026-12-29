@@ -64,8 +64,8 @@ cosmokit launch <bundle> [name|udid] Launch an app
 cosmokit terminate <bundle> [name|udid] Terminate an app
 cosmokit container <bundle> [kind] [name|udid] Get a container path
 CAPTURE
-cosmokit capture [name|udid] [--display <id|name|all>] Screenshot to a file
-cosmokit record [name|udid] [--display <id|name>] Record video
+cosmokit capture [name|udid] [--display <internal|external|id|name|all>] Screenshot to a file
+cosmokit record [name|udid] [--display <internal|external|id|name>] Record video
 STATE
 cosmokit appearance [light|dark] [name|udid] Set or read appearance
 cosmokit statusbar [flags] [name|udid] Set status bar overrides
@@ -134,12 +134,16 @@ On a device with 2+ integrated displays, `capture` writes one PNG per display
 `-primary-1.png`) and `record` captures the first display unless told otherwise.
 Single-display simulators keep the old file names and commands unchanged.
 
-Use `--display <screenID|deviceName|all>` on `capture` or
-`--display <screenID|deviceName>` on `record` to choose explicitly:
+Use `--display <internal|external>` on `capture` and `record` to target a
+foldable panel by role, or `--display <screenID|deviceName|all>` on `capture`
+and `--display <screenID|deviceName>` on `record` to choose explicitly. The
+MCP tools `capture_screenshot` and `record_video` accept the same choice as
+an optional `display` argument (`internal` or `external`):
 
 ```sh
+cosmokit capture "<device>" --display internal --output ./shots
 cosmokit capture "<device>" --display primary-1 --output ./shots
-cosmokit record "<device>" --display primary-1 --duration 3 --output ./shots
+cosmokit record "<device>" --display external --duration 3 --output ./shots
 ```
 
 See [docs/foldable-capture.md](docs/foldable-capture.md) for the measured
