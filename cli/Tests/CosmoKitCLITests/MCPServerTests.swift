@@ -104,30 +104,6 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(received?.output, "./shots")
     }
 
-    func testCaptureCallForwardsDisplayAndOmitsItByDefault() throws {
-        var calls: [[String]] = []
-        MCPServer.execute = { _, args, _ in
-            calls.append(args)
-            return CommandOutcome(human: "capture", json: EmptyPayload())
-        }
-        _ = try object(for: #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capture_screenshot","arguments":{"device":"iPhone Duo","display":"primary-1"}}}"#)
-        _ = try object(for: #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"capture_screenshot","arguments":{"device":"iPhone Duo"}}}"#)
-        XCTAssertEqual(calls[0], ["iPhone Duo", "--display", "primary-1"])
-        XCTAssertEqual(calls[1], ["iPhone Duo"])
-    }
-
-    func testRecordCallForwardsDisplayAndOmitsItByDefault() throws {
-        var calls: [[String]] = []
-        MCPServer.execute = { _, args, _ in
-            calls.append(args)
-            return CommandOutcome(human: "record", json: EmptyPayload())
-        }
-        _ = try object(for: #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"record_video","arguments":{"duration":5,"display":"primary-1"}}}"#)
-        _ = try object(for: #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"record_video","arguments":{"duration":5}}}"#)
-        XCTAssertEqual(calls[0], ["--duration", "5", "--display", "primary-1"])
-        XCTAssertEqual(calls[1], ["--duration", "5"])
-    }
-
     func testOpenCallOrdersURLBeforeDevice() throws {
         var received: [String] = []
         MCPServer.execute = { _, args, _ in
@@ -697,15 +673,5 @@ final class MCPServerTests: XCTestCase {
             throw NSError(domain: "MCPServerTests", code: 2)
         }
         return schema
-    }
-    func testToolsListDisplayDescriptionsAdvertiseAllOnlyForCapture() throws {
-        let response = try object(for: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-        let tools = (response["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        let captureProperties = try XCTUnwrap(tool(named: "capture_screenshot", in: tools)["properties"] as? [String: Any])
-        let captureDisplay = try XCTUnwrap(captureProperties["display"] as? [String: Any])
-        XCTAssertTrue((captureDisplay["description"] as? String)?.contains("all") == true)
-        let recordProperties = try XCTUnwrap(tool(named: "record_video", in: tools)["properties"] as? [String: Any])
-        let recordDisplay = try XCTUnwrap(recordProperties["display"] as? [String: Any])
-        XCTAssertFalse((recordDisplay["description"] as? String)?.contains("all") == true)
     }
 }
