@@ -276,4 +276,75 @@ final class CaptureDisplayTests: XCTestCase {
         XCTAssertEqual(Array(calls[0].prefix(3)), ["io", "U", "screenshot"])
         XCTAssertFalse(calls[0].contains { $0.hasPrefix("--display") })
     }
+    func testExtractFlagsParsesDisplayEqualsAndPreservesFollowingFlags() {
+        let before = CLI.extractFlags(["--display=primary", "capture", "U"])
+        XCTAssertEqual(before.display, "primary")
+        XCTAssertEqual(before.rest, ["capture", "U"])
+
+        let empty = CLI.extractFlags(["capture", "U", "--display="])
+        XCTAssertEqual(empty.display, "")
+        XCTAssertEqual(empty.rest, ["capture", "U"])
+
+        let missing = CLI.extractFlags(["capture", "U", "--display", "--output", "/tmp"])
+        XCTAssertEqual(missing.display, "")
+        XCTAssertEqual(missing.output, "/tmp")
+        XCTAssertEqual(missing.rest, ["capture", "U"])
+    }
+
+    func testEmptyOrPrefixedDisplayIsUsageErrorWithoutSimctl() {
+        stubDevice(singleDevice, displays: [primary, secondary])
+        CLI.runSimctlForTesting = { _ in
+            XCTFail("must not capture")
+            return ""
+        }
+        CLI.runSimctlInterruptibleForTesting = { _, _ in
+            XCTFail("must not record")
+            return ""
+        }
+        for command in ["capture", "record"] {
+            let duration: Double? = command == "record" ? 3 : nil
+            for value in ["", "--bogus"] {
+                let error = assertUsage(try CLI.perform(command: command, args: ["U"], output: outputDir.path, duration: duration, display: value))
+                XCTAssertEqual(error?.message, "--display requires a value")
+            }
+            let missing = assertUsage(try CLI.perform(command: command, args: ["U", "--display"], output: outputDir.path, duration: duration))
+            XCTAssertEqual(missing?.message, "--display requires a value")
+            let prefixed = assertUsage(try CLI.perform(command: command, args: ["U", "--display", "--output", outputDir.path], output: outputDir.path, duration: duration))
+            XCTAssertEqual(prefixed?.message, "--display requires a value")
+            let equals = assertUsage(try CLI.perform(command: command, args: ["U", "--display=--bogus"], output: outputDir.path, duration: duration))
+            XCTAssertEqual(equals?.message, "--display requires a value")
+        }
+    }
+
+    func testCaptureAllAndUnknownDisplayOnEmptyDisplaysReportNoneWithoutAdvertiseAll() {
+        stubDevice(singleDevice, displays: [])
+        CLI.runSimctlForTesting = { _ in
+            XCTFail("must not capture")
+            return ""
+        }
+        for value in ["all", "bogus"] {
+            let error = assertUsage(try CLI.perform(command: "capture", args: ["U"], output: outputDir.path, display: value))
+            let message = error?.message ?? ""
+            XCTAssertTrue(message.hasSuffix("valid displays: none"), message)
+        }
+    }
+
+    func testRecordUnknownDisplayOmitsAllOnDuoAndEmptyDisplays() {
+        stubDevice(singleDevice, displays: [primary, secondary])
+        CLI.runSimctlInterruptibleForTesting = { _, _ in
+            XCTFail("must not record")
+            return ""
+        }
+        let duoError = assertUsage(try CLI.perform(command: "record", args: ["U"], output: outputDir.path, duration: 3, display: "bogus"))
+        let duoMessage = duoError?.message ?? ""
+        XCTAssertTrue(duoMessage.contains("primary"))
+        XCTAssertTrue(duoMessage.contains("primary-1"))
+        XCTAssertFalse(duoMessage.contains("all"))
+
+        stubDevice(singleDevice, displays: [])
+        let emptyError = assertUsage(try CLI.perform(command: "record", args: ["U"], output: outputDir.path, duration: 3, display: "bogus"))
+        let emptyMessage = emptyError?.message ?? ""
+        XCTAssertTrue(emptyMessage.hasSuffix("valid displays: none"), emptyMessage)
+        XCTAssertFalse(emptyMessage.contains("all"))
+    }
 }

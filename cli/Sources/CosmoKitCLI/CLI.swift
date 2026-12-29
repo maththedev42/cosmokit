@@ -156,9 +156,17 @@ public enum CLI {
                 duration = index + 1 < args.count ? args[index + 1] : ""
                 index += index + 1 < args.count ? 2 : 1
                 continue
+            case let arg where arg.hasPrefix("--display="):
+                display = String(arg.dropFirst("--display=".count))
+                index += 1
+                continue
+            case "--display" where index + 1 < args.count && !args[index + 1].hasPrefix("--"):
+                display = args[index + 1]
+                index += 2
+                continue
             case "--display":
-                display = index + 1 < args.count ? args[index + 1] : ""
-                index += index + 1 < args.count ? 2 : 1
+                display = ""
+                index += 1
                 continue
             default:
                 break
@@ -278,6 +286,9 @@ public enum CLI {
         case "capture":
             let displayExtraction = extractOption("--display", from: args)
             let requestedDisplay = display ?? displayExtraction.value
+            if let requestedDisplay, requestedDisplay.isEmpty || requestedDisplay.hasPrefix("--") {
+                throw usage("--display requires a value")
+            }
             let device = try resolveDevice(displayExtraction.rest.first)
             let displays = integratedDisplaysForTesting(device)
             let targets = try captureTargets(requested: requestedDisplay, displays: displays)
@@ -305,6 +316,9 @@ public enum CLI {
         case "record":
             let displayExtraction = extractOption("--display", from: args)
             let requestedDisplay = display ?? displayExtraction.value
+            if let requestedDisplay, requestedDisplay.isEmpty || requestedDisplay.hasPrefix("--") {
+                throw usage("--display requires a value")
+            }
             let durationExtraction = extractOption("--duration", from: displayExtraction.rest)
             let device = try resolveDevice(durationExtraction.rest.first)
             let effectiveDuration: Double?
@@ -1720,7 +1734,7 @@ public enum CLI {
         var index = 0
         while index < args.count {
             if args[index] == name {
-                if index + 1 < args.count {
+                if index + 1 < args.count && !args[index + 1].hasPrefix("--") {
                     value = args[index + 1]
                     index += 2
                 } else {
@@ -1750,22 +1764,29 @@ public enum CLI {
         displays.first { String($0.screenID) == requested || $0.deviceName == requested }
     }
 
-    private static func unknownDisplayError(_ requested: String, displays: [SimDisplay]) -> CLIError {
+    private static func unknownDisplayError(_ requested: String, displays: [SimDisplay], allowAll: Bool) -> CLIError {
         let valid = displays.map { "\($0.screenID) (\($0.deviceName))" }.joined(separator: ", ")
-        let list = valid.isEmpty ? "none, all" : "\(valid), all"
+        let list: String
+        if displays.isEmpty {
+            list = "none"
+        } else if allowAll {
+            list = "\(valid), all"
+        } else {
+            list = valid
+        }
         return usage("unknown display \"\(requested)\"; valid displays: \(list)")
     }
 
     private static func captureTargets(requested: String?, displays: [SimDisplay]) throws -> [CaptureTarget] {
         if let requested {
-            guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays) }
+            guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays, allowAll: !displays.isEmpty) }
             if requested == "all" {
                 return displays.map {
                     CaptureTarget(display: $0, flag: "--display=\($0.screenID)", suffix: $0.deviceName)
                 }
             }
             guard let match = displayMatch(requested, in: displays) else {
-                throw unknownDisplayError(requested, displays: displays)
+                throw unknownDisplayError(requested, displays: displays, allowAll: !displays.isEmpty)
             }
             return [CaptureTarget(display: match, flag: "--display=\(requested)", suffix: nil)]
         }
@@ -1779,9 +1800,9 @@ public enum CLI {
 
     private static func recordTarget(requested: String?, displays: [SimDisplay]) throws -> RecordTarget {
         if let requested {
-            guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays) }
+            guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays, allowAll: false) }
             guard let match = displayMatch(requested, in: displays) else {
-                throw unknownDisplayError(requested, displays: displays)
+                throw unknownDisplayError(requested, displays: displays, allowAll: false)
             }
             return RecordTarget(flag: "--display=\(requested)", displayName: match.deviceName)
         }

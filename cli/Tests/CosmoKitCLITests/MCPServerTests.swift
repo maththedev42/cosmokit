@@ -698,4 +698,14 @@ final class MCPServerTests: XCTestCase {
         }
         return schema
     }
+    func testToolsListDisplayDescriptionsAdvertiseAllOnlyForCapture() throws {
+        let response = try object(for: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        let tools = (response["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
+        let captureProperties = try XCTUnwrap(tool(named: "capture_screenshot", in: tools)["properties"] as? [String: Any])
+        let captureDisplay = try XCTUnwrap(captureProperties["display"] as? [String: Any])
+        XCTAssertTrue((captureDisplay["description"] as? String)?.contains("all") == true)
+        let recordProperties = try XCTUnwrap(tool(named: "record_video", in: tools)["properties"] as? [String: Any])
+        let recordDisplay = try XCTUnwrap(recordProperties["display"] as? [String: Any])
+        XCTAssertFalse((recordDisplay["description"] as? String)?.contains("all") == true)
+    }
 }
