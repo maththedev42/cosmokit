@@ -11,6 +11,7 @@ final class CaptureDisplayTests: XCTestCase {
     private let defaultRunSimctlInterruptible = CLI.runSimctlInterruptibleForTesting
     private let defaultResolveDevice = CLI.resolveDeviceForTesting
     private let defaultIntegratedDisplays = CLI.integratedDisplaysForTesting
+    private let defaultExecute = MCPServer.execute
 
     override func setUp() {
         super.setUp()
@@ -24,12 +25,19 @@ final class CaptureDisplayTests: XCTestCase {
         CLI.runSimctlInterruptibleForTesting = defaultRunSimctlInterruptible
         CLI.resolveDeviceForTesting = defaultResolveDevice
         CLI.integratedDisplaysForTesting = defaultIntegratedDisplays
+        MCPServer.execute = defaultExecute
         super.tearDown()
     }
 
     private func stubDevice(_ device: Device, displays: [SimDisplay]) {
         CLI.resolveDeviceForTesting = { _ in device }
         CLI.integratedDisplaysForTesting = { _ in displays }
+    }
+
+    private func mcpResponse(_ line: String) throws -> [String: Any] {
+        let response = try XCTUnwrap(MCPServer.handle(line: line))
+        let data = try XCTUnwrap(response.data(using: .utf8))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
     private func payload(_ outcome: CommandOutcome) throws -> [String: Any] {
@@ -346,5 +354,45 @@ final class CaptureDisplayTests: XCTestCase {
         let emptyMessage = emptyError?.message ?? ""
         XCTAssertTrue(emptyMessage.hasSuffix("valid displays: none"), emptyMessage)
         XCTAssertFalse(emptyMessage.contains("all"))
+    }
+
+    func testMCPCaptureAndRecordForwardDisplayAndOmitByDefault() throws {
+        var captureCalls: [[String]] = []
+        MCPServer.execute = { _, args, _ in
+            captureCalls.append(args)
+            return CommandOutcome(human: "capture", json: EmptyPayload())
+        }
+        _ = try mcpResponse(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capture_screenshot","arguments":{"device":"iPhone Duo","display":"primary-1"}}}"#)
+        _ = try mcpResponse(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"capture_screenshot","arguments":{"device":"iPhone Duo"}}}"#)
+        XCTAssertEqual(captureCalls[0], ["iPhone Duo", "--display", "primary-1"])
+        XCTAssertEqual(captureCalls[1], ["iPhone Duo"])
+
+        var recordCalls: [[String]] = []
+        MCPServer.execute = { _, args, _ in
+            recordCalls.append(args)
+            return CommandOutcome(human: "record", json: EmptyPayload())
+        }
+        _ = try mcpResponse(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"record_video","arguments":{"duration":5,"display":"primary-1"}}}"#)
+        _ = try mcpResponse(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"record_video","arguments":{"duration":5}}}"#)
+        XCTAssertEqual(recordCalls[0], ["--duration", "5", "--display", "primary-1"])
+        XCTAssertEqual(recordCalls[1], ["--duration", "5"])
+    }
+
+    func testToolsListDisplayDescriptionsAndBudget() throws {
+        let line = try XCTUnwrap(MCPServer.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
+        let data = Data(line.utf8)
+        XCTAssertLessThan(data.count, 20_096)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let tools = try XCTUnwrap((root["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        let capture = try XCTUnwrap(tools.first { $0["name"] as? String == "capture_screenshot" })
+        let captureSchema = try XCTUnwrap(capture["inputSchema"] as? [String: Any])
+        let captureProperties = try XCTUnwrap(captureSchema["properties"] as? [String: Any])
+        let captureDisplay = try XCTUnwrap(captureProperties["display"] as? [String: Any])
+        XCTAssertTrue((captureDisplay["description"] as? String)?.contains("all") == true)
+        let record = try XCTUnwrap(tools.first { $0["name"] as? String == "record_video" })
+        let recordSchema = try XCTUnwrap(record["inputSchema"] as? [String: Any])
+        let recordProperties = try XCTUnwrap(recordSchema["properties"] as? [String: Any])
+        let recordDisplay = try XCTUnwrap(recordProperties["display"] as? [String: Any])
+        XCTAssertFalse((recordDisplay["description"] as? String)?.contains("all") == true)
     }
 }
