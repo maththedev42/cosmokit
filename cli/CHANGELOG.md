@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Display-aware capture and recording for foldable simulators such as iPhone Duo: `capture` saves one PNG per integrated display and `record` uses the first display, with a new `--display <screenID|deviceName|all>` option on both commands.
+- Added `display` to the `capture_screenshot` and `record_video` MCP tools, forwarded as `--display` and left out when omitted.
+- `agent stream`'s simctl fallback picks the first integrated display on multi-display devices.
+- Documented foldable display behaviour and the macOS app follow-up in `docs/foldable-capture.md`.
+
 ## 0.5.1 — 2026-10-03
 
 - Added Codex (`codex`) and Cursor (`cursor-agent`) runners to `cosmokit chat listen`.

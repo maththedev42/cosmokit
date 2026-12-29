@@ -187,7 +187,13 @@ public final class StreamServer {
         let tempFile = tempDir.appendingPathComponent("cosmokit-stream-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tempFile) }
         do {
-            _ = try Simctl.run(["io", device.udid, "screenshot", tempFile.path])
+            let displays = CLI.integratedDisplaysForTesting(device)
+            var args = ["io", device.udid, "screenshot"]
+            if displays.count >= 2, let first = displays.first {
+                args.append("--display=\(first.screenID)")
+            }
+            args.append(tempFile.path)
+            _ = try CLI.runSimctlForTesting(args)
             if let rawData = try? Data(contentsOf: tempFile) {
                 return scaleImage(data: rawData, factor: scale)
             }

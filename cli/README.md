@@ -64,8 +64,8 @@ cosmokit launch <bundle> [name|udid] Launch an app
 cosmokit terminate <bundle> [name|udid] Terminate an app
 cosmokit container <bundle> [kind] [name|udid] Get a container path
 CAPTURE
-cosmokit capture [name|udid]         Screenshot to a file
-cosmokit record [name|udid]          Record video
+cosmokit capture [name|udid] [--display <id|name|all>] Screenshot to a file
+cosmokit record [name|udid] [--display <id|name>] Record video
 STATE
 cosmokit appearance [light|dark] [name|udid] Set or read appearance
 cosmokit statusbar [flags] [name|udid] Set status bar overrides
@@ -125,6 +125,25 @@ Ctrl-C.
 
 Device arguments accept a UDID, an exact name, or a partial name. Omit them to
 use the booted simulator.
+
+### Foldables / multi-display
+
+Foldable simulators such as iPhone Duo expose more than one integrated display.
+On a device with 2+ integrated displays, `capture` writes one PNG per display
+(suffixed with the simctl display device name, for example `-primary.png` and
+`-primary-1.png`) and `record` captures the first display unless told otherwise.
+Single-display simulators keep the old file names and commands unchanged.
+
+Use `--display <screenID|deviceName|all>` on `capture` or
+`--display <screenID|deviceName>` on `record` to choose explicitly:
+
+```sh
+cosmokit capture "<device>" --display primary-1 --output ./shots
+cosmokit record "<device>" --display primary-1 --duration 3 --output ./shots
+```
+
+See [docs/foldable-capture.md](docs/foldable-capture.md) for the measured
+behaviour, display discovery notes and the macOS app follow-up.
 
 Target applications: `ui tree`, `ui tap`, `ui swipe`, `ui type`, `ui wait`, and
 `ui find` accept `--app <bundle>` to inspect or drive a specific target app.

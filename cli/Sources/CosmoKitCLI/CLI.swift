@@ -44,6 +44,8 @@ public enum CLI {
     public static var runSimctlTimedForTesting: (_ arguments: [String], _ timeout: TimeInterval) throws -> String = { try Simctl.run($0, timeout: $1) }
     public static var proxySourceForTesting: () -> [String: Any]? = { SCDynamicStoreCopyProxies(nil) as? [String: Any] }
     public static var resolveDeviceForTesting: (_ query: String?) throws -> Device = { try Simctl.resolveDevice($0) }
+    public static var integratedDisplaysForTesting: (_ device: Device) -> [SimDisplay] = { Displays.integrated(for: $0) }
+    public static var runSimctlInterruptibleForTesting: (_ arguments: [String], _ stopAfter: Double?) throws -> String = { try Simctl.runInterruptible($0, stopAfter: $1) }
 
     static func printUsage() {
         print("""
@@ -68,8 +70,8 @@ public enum CLI {
           terminate <bundle> [name|udid] Terminate an app
           container <bundle> [kind] [name|udid] Get an app container path
           CAPTURE
-          capture [name|udid]         Screenshot to a file
-          record [name|udid]          Record video until you press Ctrl-C
+          capture [name|udid] [--display <id|name|all>] Screenshot to a file
+          record [name|udid] [--display <id|name>] Record video until you press Ctrl-C
           STATE
           appearance [light|dark] [name|udid] Set or read appearance
           statusbar [flags] [name|udid] Set status bar overrides
@@ -111,6 +113,7 @@ public enum CLI {
           --output <path>             Where to write a capture (default: ./)
           --json                      Emit machine-readable JSON on stdout
           --duration <seconds>        Recording duration (for record)
+          --display <target>          Screen id, device name or all (capture); record takes one display
           --payload <json>            Push payload (takes precedence over file/stdin)
           --payload-file <path>       Read a push payload from a file
           --type <type>               Defaults type: string, bool, int, float, array, dict
@@ -132,10 +135,11 @@ public enum CLI {
     }
 
 /// Pulls output-related flags out of the argument list, returning the rest.
-    public static func extractFlags(_ args: [String]) -> (json: Bool, output: String?, duration: String?, rest: [String]) {
+    public static func extractFlags(_ args: [String]) -> (json: Bool, output: String?, duration: String?, display: String?, rest: [String]) {
         var json = false
         var output: String?
         var duration: String?
+        var display: String?
         var rest: [String] = []
         var index = 0
         while index < args.count {
@@ -152,13 +156,17 @@ public enum CLI {
                 duration = index + 1 < args.count ? args[index + 1] : ""
                 index += index + 1 < args.count ? 2 : 1
                 continue
+            case "--display":
+                display = index + 1 < args.count ? args[index + 1] : ""
+                index += index + 1 < args.count ? 2 : 1
+                continue
             default:
                 break
             }
             rest.append(args[index])
             index += 1
         }
-        return (json, output, duration, rest)
+        return (json, output, duration, display, rest)
     }
 
     public static func extractOutput(_ args: [String]) -> (output: String?, rest: [String]) {
@@ -195,7 +203,8 @@ public enum CLI {
                 command: command,
                 args: Array(flags.rest.dropFirst()),
                 output: flags.output,
-                duration: try parseDuration(flags.duration)
+                duration: try parseDuration(flags.duration),
+                display: flags.display
             )
             if flags.json {
                 writeJSONData(try outcome.jsonData())
@@ -219,11 +228,11 @@ public enum CLI {
         }
     }
 
-    public static func perform(command: String, args: [String], output: String? = nil, duration: Double? = nil) throws -> CommandOutcome {
-        try performInternal(command: command, args: args, output: output, duration: duration)
+    public static func perform(command: String, args: [String], output: String? = nil, duration: Double? = nil, display: String? = nil) throws -> CommandOutcome {
+        try performInternal(command: command, args: args, output: output, duration: duration, display: display)
     }
 
-    private static func performInternal(command: String, args: [String], output: String?, duration: Double?) throws -> CommandOutcome {
+    private static func performInternal(command: String, args: [String], output: String?, duration: Double?, display: String?) throws -> CommandOutcome {
         switch command {
         case "help", "--help", "-h":
             return CommandOutcome(human: usageText(), json: EmptyPayload())
@@ -267,17 +276,55 @@ public enum CLI {
             return CommandOutcome(human: "Shut down \(device.name)", json: ShutdownPayload(udid: device.udid, name: device.name))
 
         case "capture":
-            let device = try resolveDevice(args.first)
-            let path = timestampedPath(directory: output, prefix: "CosmoKit-Screenshot", ext: "png", deviceName: device.name)
-            try runSimctl(["io", device.udid, "screenshot", path])
-            return CommandOutcome(human: path, json: CapturePayload(udid: device.udid, name: device.name, path: path))
+            let displayExtraction = extractOption("--display", from: args)
+            let requestedDisplay = display ?? displayExtraction.value
+            let device = try resolveDevice(displayExtraction.rest.first)
+            let displays = integratedDisplaysForTesting(device)
+            let targets = try captureTargets(requested: requestedDisplay, displays: displays)
+            var paths: [String] = []
+            var displayPayloads: [CaptureDisplayPayload] = []
+            for target in targets {
+                let basePath = timestampedPath(directory: output, prefix: "CosmoKit-Screenshot", ext: "png", deviceName: device.name)
+                let path = target.suffix.map { appendingSuffix("-\($0)", toPath: basePath) } ?? basePath
+                var simctlArgs = ["io", device.udid, "screenshot"]
+                if let flag = target.flag { simctlArgs.append(flag) }
+                simctlArgs.append(path)
+                try runSimctl(simctlArgs)
+                paths.append(path)
+                if let display = target.display {
+                    displayPayloads.append(CaptureDisplayPayload(name: display.deviceName, screenID: display.screenID, path: path))
+                }
+            }
+            let firstPath = paths.first ?? timestampedPath(directory: output, prefix: "CosmoKit-Screenshot", ext: "png", deviceName: device.name)
+            let displaysPayload: [CaptureDisplayPayload]? = targets.contains(where: { $0.display != nil }) ? displayPayloads : nil
+            return CommandOutcome(
+                human: paths.joined(separator: "\n"),
+                json: CapturePayload(udid: device.udid, name: device.name, path: firstPath, displays: displaysPayload)
+            )
 
         case "record":
-            let device = try resolveDevice(args.first)
+            let displayExtraction = extractOption("--display", from: args)
+            let requestedDisplay = display ?? displayExtraction.value
+            let durationExtraction = extractOption("--duration", from: displayExtraction.rest)
+            let device = try resolveDevice(durationExtraction.rest.first)
+            let effectiveDuration: Double?
+            if let duration {
+                effectiveDuration = duration
+            } else {
+                effectiveDuration = try parseDuration(durationExtraction.value)
+            }
+            let displays = integratedDisplaysForTesting(device)
+            if requestedDisplay == "all" {
+                throw usage("usage: cosmokit record --display <screenID|deviceName> (record one display at a time)")
+            }
+            let recordTarget = try recordTarget(requested: requestedDisplay, displays: displays)
             let path = timestampedPath(directory: output, prefix: "CosmoKit-Recording", ext: "mp4", deviceName: device.name)
+            var simctlArgs = ["io", device.udid, "recordVideo"]
+            if let flag = recordTarget.flag { simctlArgs.append(flag) }
+            simctlArgs.append(path)
             let human = "Recording \(device.name). Press Ctrl-C to stop.\n\(path)"
-            try Simctl.runInterruptible(["io", device.udid, "recordVideo", path], stopAfter: duration)
-            return CommandOutcome(human: human, json: RecordPayload(udid: device.udid, name: device.name, path: path))
+            try runSimctlInterruptible(simctlArgs, stopAfter: effectiveDuration)
+            return CommandOutcome(human: human, json: RecordPayload(udid: device.udid, name: device.name, path: path, display: recordTarget.displayName))
 
         case "location":
             let location = try parseLocation(args)
@@ -1656,6 +1703,94 @@ public enum CLI {
         return bundle
     }
 
+    private struct CaptureTarget {
+        let display: SimDisplay?
+        let flag: String?
+        let suffix: String?
+    }
+
+    private struct RecordTarget {
+        let flag: String?
+        let displayName: String?
+    }
+
+    private static func extractOption(_ name: String, from args: [String]) -> (value: String?, rest: [String]) {
+        var value: String?
+        var rest: [String] = []
+        var index = 0
+        while index < args.count {
+            if args[index] == name {
+                if index + 1 < args.count {
+                    value = args[index + 1]
+                    index += 2
+                } else {
+                    value = ""
+                    index += 1
+                }
+            } else if args[index].hasPrefix("\(name)=") {
+                value = String(args[index].dropFirst(name.count + 1))
+                index += 1
+            } else {
+                rest.append(args[index])
+                index += 1
+            }
+        }
+        return (value, rest)
+    }
+
+    private static func appendingSuffix(_ suffix: String, toPath path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        let stem = url.deletingPathExtension().lastPathComponent + suffix
+        let ext = url.pathExtension
+        let name = ext.isEmpty ? stem : "\(stem).\(ext)"
+        return url.deletingLastPathComponent().appendingPathComponent(name).path
+    }
+
+    private static func displayMatch(_ requested: String, in displays: [SimDisplay]) -> SimDisplay? {
+        displays.first { String($0.screenID) == requested || $0.deviceName == requested }
+    }
+
+    private static func unknownDisplayError(_ requested: String, displays: [SimDisplay]) -> CLIError {
+        let valid = displays.map { "\($0.screenID) (\($0.deviceName))" }.joined(separator: ", ")
+        let list = valid.isEmpty ? "none, all" : "\(valid), all"
+        return usage("unknown display \"\(requested)\"; valid displays: \(list)")
+    }
+
+    private static func captureTargets(requested: String?, displays: [SimDisplay]) throws -> [CaptureTarget] {
+        if let requested {
+            guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays) }
+            if requested == "all" {
+                return displays.map {
+                    CaptureTarget(display: $0, flag: "--display=\($0.screenID)", suffix: $0.deviceName)
+                }
+            }
+            guard let match = displayMatch(requested, in: displays) else {
+                throw unknownDisplayError(requested, displays: displays)
+            }
+            return [CaptureTarget(display: match, flag: "--display=\(requested)", suffix: nil)]
+        }
+        if displays.count >= 2 {
+            return displays.map {
+                CaptureTarget(display: $0, flag: "--display=\($0.screenID)", suffix: $0.deviceName)
+            }
+        }
+        return [CaptureTarget(display: nil, flag: nil, suffix: nil)]
+    }
+
+    private static func recordTarget(requested: String?, displays: [SimDisplay]) throws -> RecordTarget {
+        if let requested {
+            guard !displays.isEmpty else { throw unknownDisplayError(requested, displays: displays) }
+            guard let match = displayMatch(requested, in: displays) else {
+                throw unknownDisplayError(requested, displays: displays)
+            }
+            return RecordTarget(flag: "--display=\(requested)", displayName: match.deviceName)
+        }
+        if displays.count >= 2, let first = displays.first {
+            return RecordTarget(flag: "--display=\(first.screenID)", displayName: first.deviceName)
+        }
+        return RecordTarget(flag: nil, displayName: nil)
+    }
+
     private static func resolveDevice(_ query: String?) throws -> Device {
         do {
             return try resolveDeviceForTesting(query)
@@ -1676,6 +1811,15 @@ public enum CLI {
     private static func runSimctl(_ arguments: [String]) throws -> String {
         do {
             return try runSimctlForTesting(arguments)
+        } catch {
+            throw CLIError(commandError: CommandError(code: .simctlFailed, message: error.localizedDescription))
+        }
+    }
+
+    @discardableResult
+    private static func runSimctlInterruptible(_ arguments: [String], stopAfter seconds: Double?) throws -> String {
+        do {
+            return try runSimctlInterruptibleForTesting(arguments, seconds)
         } catch {
             throw CLIError(commandError: CommandError(code: .simctlFailed, message: error.localizedDescription))
         }
@@ -1709,8 +1853,8 @@ public enum CLI {
           terminate <bundle> [name|udid] Terminate an app
           container <bundle> [kind] [name|udid] Get an app container path
           CAPTURE
-          capture [name|udid]         Screenshot to a file
-          record [name|udid]          Record video until you press Ctrl-C
+          capture [name|udid] [--display <id|name|all>] Screenshot to a file
+          record [name|udid] [--display <id|name>] Record video until you press Ctrl-C
           STATE
           appearance [light|dark] [name|udid] Set or read appearance
           statusbar [flags] [name|udid] Set status bar overrides
@@ -1744,6 +1888,7 @@ public enum CLI {
           --output <path>             Where to write a capture (default: ./)
           --json                      Emit machine-readable JSON on stdout
           --duration <seconds>        Recording duration (for record)
+          --display <target>          Screen id, device name or all (capture); record takes one display
           --payload <json>            Push payload (takes precedence over file/stdin)
           --payload-file <path>       Read a push payload from a file
           --type <type>               Defaults type: string, bool, int, float, array, dict

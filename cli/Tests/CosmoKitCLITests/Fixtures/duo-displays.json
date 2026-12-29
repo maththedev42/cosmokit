@@ -1,0 +1,52 @@
+[
+  {
+    "displayType": "integrated",
+    "displayName": "LCD",
+    "deviceName": "primary",
+    "screenID": 1,
+    "width": 1398,
+    "height": 2034,
+    "scale": 3,
+    "nativeRotation": 0
+  },
+  {
+    "displayType": "integrated",
+    "displayName": "LCD-1",
+    "deviceName": "primary-1",
+    "screenID": 3,
+    "width": 2007,
+    "height": 2853,
+    "scale": 3,
+    "nativeRotation": 270
+  },
+  {
+    "displayType": "tvOut",
+    "displayName": "TV Out",
+    "deviceName": "tvOut",
+    "screenID": 4,
+    "width": 1920,
+    "height": 1080,
+    "scale": 1,
+    "nativeRotation": 0
+  },
+  {
+    "displayType": "carPlay",
+    "displayName": "CarPlay",
+    "deviceName": "carPlay",
+    "screenID": 5,
+    "width": 800,
+    "height": 480,
+    "scale": 1,
+    "nativeRotation": 0
+  },
+  {
+    "displayType": "scene",
+    "displayName": "Scene",
+    "deviceName": "scene",
+    "screenID": 6,
+    "width": 100,
+    "height": 100,
+    "scale": 1,
+    "nativeRotation": 0
+  }
+]
