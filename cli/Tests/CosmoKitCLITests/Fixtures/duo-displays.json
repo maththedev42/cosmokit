@@ -26,8 +26,7 @@
     "screenID": 4,
     "width": 1920,
     "height": 1080,
-    "scale": 1,
-    "nativeRotation": 0
+    "scale": 1
   },
   {
     "displayType": "carPlay",
@@ -36,8 +35,7 @@
     "screenID": 5,
     "width": 800,
     "height": 480,
-    "scale": 1,
-    "nativeRotation": 0
+    "scale": 1
   },
   {
     "displayType": "scene",
@@ -46,7 +44,6 @@
     "screenID": 6,
     "width": 100,
     "height": 100,
-    "scale": 1,
-    "nativeRotation": 0
+    "scale": 1
   }
 ]

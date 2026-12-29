@@ -32,13 +32,21 @@ public struct SimDisplay: Codable, Equatable {
 public enum Displays {
     private struct RawDisplay: Decodable {
         let displayType: String?
-        let screenID: Int
-        let deviceName: String
-        let displayName: String
-        let width: Int
-        let height: Int
-        let scale: Int
-        let nativeRotation: Int
+        let screenID: Int?
+        let deviceName: String?
+        let displayName: String?
+        let width: Int?
+        let height: Int?
+        let scale: Int?
+        let nativeRotation: Int?
+    }
+
+    private struct LossyRawDisplay: Decodable {
+        let value: RawDisplay?
+
+        init(from decoder: Decoder) throws {
+            value = try? RawDisplay(from: decoder)
+        }
     }
 
     private struct DeviceTypesPayload: Decodable {
@@ -50,18 +58,25 @@ public enum Displays {
     }
 
     public static func integrated(fromDisplaysJSON data: Data) -> [SimDisplay] {
-        guard let raw = try? JSONDecoder().decode([RawDisplay].self, from: data) else { return [] }
-        return raw
+        guard let wrapped = try? JSONDecoder().decode([LossyRawDisplay].self, from: data) else { return [] }
+        return wrapped
+            .compactMap(\.value)
             .filter { $0.displayType == "integrated" }
-            .map {
-                SimDisplay(
-                    screenID: $0.screenID,
-                    deviceName: $0.deviceName,
-                    displayName: $0.displayName,
-                    width: $0.width,
-                    height: $0.height,
-                    scale: $0.scale,
-                    nativeRotation: $0.nativeRotation
+            .compactMap { raw in
+                guard let screenID = raw.screenID,
+                      let deviceName = raw.deviceName,
+                      let displayName = raw.displayName,
+                      let width = raw.width,
+                      let height = raw.height,
+                      let scale = raw.scale else { return nil }
+                return SimDisplay(
+                    screenID: screenID,
+                    deviceName: deviceName,
+                    displayName: displayName,
+                    width: width,
+                    height: height,
+                    scale: scale,
+                    nativeRotation: raw.nativeRotation ?? 0
                 )
             }
             .sorted { $0.screenID < $1.screenID }

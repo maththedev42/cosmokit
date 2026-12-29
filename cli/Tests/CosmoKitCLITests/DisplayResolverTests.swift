@@ -22,6 +22,33 @@ final class DisplayResolverTests: XCTestCase {
         ])
     }
 
+    func testIntegratedDisplayDefaultsNativeRotationToZeroWhenOmitted() {
+        let json = #"""
+        [
+          {"displayType":"integrated","screenID":1,"deviceName":"primary","displayName":"LCD","width":1398,"height":2034,"scale":3}
+        ]
+        """#
+        XCTAssertEqual(
+            Displays.integrated(fromDisplaysJSON: Data(json.utf8)),
+            [SimDisplay(screenID: 1, deviceName: "primary", displayName: "LCD", width: 1398, height: 2034, scale: 3, nativeRotation: 0)]
+        )
+    }
+
+    func testMalformedNonArrayJSONReturnsNoDisplays() {
+        XCTAssertEqual(Displays.integrated(fromDisplaysJSON: Data(#"{"displays":[]}"#.utf8)), [])
+        XCTAssertEqual(Displays.integrated(fromDisplaysJSON: Data("not json".utf8)), [])
+    }
+
+    func testNonIntegratedEntriesMissingKeysDoNotBreakDecoding() {
+        let json = #"""
+        [
+          {"displayType":"tvOut","screenID":4},
+          {"displayType":"integrated","screenID":1,"deviceName":"primary","displayName":"LCD","width":1398,"height":2034,"scale":3,"nativeRotation":0}
+        ]
+        """#
+        XCTAssertEqual(Displays.integrated(fromDisplaysJSON: Data(json.utf8)).map(\.screenID), [1])
+    }
+
     func testUnsortedFixtureIsSortedByScreenID() throws {
         let json = #"""
         [
