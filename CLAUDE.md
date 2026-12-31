@@ -17,9 +17,10 @@ three independent git repos:
 - **`git status` here does not see the app.** Commits meant for the SDK must be made
   inside `CosmoKit/`. Run `git rev-parse --show-toplevel` before committing and confirm it
   is the repo you meant.
-- **`origin/HEAD` points at `gh-pages`, not `main`.** Anything that resolves the default
-  branch — a fresh clone, a tool that reads `origin/HEAD` — lands on the landing site's
-  deploy branch. Always name the branch explicitly.
+- **`gh-pages` is the landing deploy branch, not the default.** The remote default is
+  `main`, but a clone made before `git remote set-head origin main` can have a stale
+  `origin/HEAD` pointing at `gh-pages`. Always name the branch explicitly, and never merge
+  or delete `gh-pages` (it serves the live site).
 - **The landing site exists twice.** This root and `landing/` are checkouts of the same
   repo, so an edit in one is invisible to the other until both are pulled, and both can
   push. Pick one and stay there.
